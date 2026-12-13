@@ -1,0 +1,42 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  @apply bg-white text-slate-700 antialiased;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* Legal pages: lightweight "prose" styling without the typography plugin */
+.legal-content h2 {
+  @apply mb-3 mt-10 text-xl font-semibold tracking-tight text-navy;
+}
+.legal-content h3 {
+  @apply mb-2 mt-6 text-base font-semibold text-slate-800;
+}
+.legal-content p {
+  @apply mb-4 leading-relaxed text-slate-600;
+}
+.legal-content ul {
+  @apply mb-4 list-disc space-y-2 pl-6 text-slate-600;
+}
+.legal-content li {
+  @apply leading-relaxed;
+}
+.legal-content a {
+  @apply font-medium text-savings underline underline-offset-2 hover:text-savings-700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
