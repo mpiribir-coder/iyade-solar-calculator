@@ -1,20 +1,5 @@
 "use client";
 
-// components/LeadCaptureForm.tsx
-// High-trust, 2-step quote request form with an explicit TCPA consent checkbox.
-//
-// HOW LEADS ARE DELIVERED
-//  1. Set NEXT_PUBLIC_LEAD_ENDPOINT to a URL that accepts a JSON POST (your CRM,
-//     a Zapier/Make webhook, a serverless function, etc.), OR
-//  2. Paste a Modernise / Profitise / QuinStreet embed into the
-//     CPL_AFFILIATE_WIDGET_SLOT container below.
-// With no endpoint configured the form runs in demo mode: it shows the
-// confirmation screen but sends NOTHING anywhere. Do not launch in demo mode.
-//
-// LEGAL: the consent wording below is a commonly used TCPA-style template.
-// Have your attorney / lead buyer review it, and consider adding a consent
-// record service (e.g. TrustedForm or Jornaya) before you sell or route leads.
-
 import { useState } from "react";
 import type { FormEvent } from "react";
 import Link from "next/link";
@@ -31,12 +16,11 @@ export interface LeadEstimate {
 interface Props {
   stateName: string;
   stateCode: string;
-  /** ZIP typed in the calculator; used to pre-fill the address field. */
   zip: string;
   estimate: LeadEstimate;
 }
 
-const LEAD_ENDPOINT = process.env.NEXT_PUBLIC_LEAD_ENDPOINT ?? "";
+const WEB3FORMS_ACCESS_KEY = "bf16e52b-147c-4a94-a2ca-6fbd4d2a1faf";
 
 export const TCPA_CONSENT_TEXT =
   "By checking this box and clicking \"Get My Free Quotes,\" I provide my express written consent for Iyade and its " +
@@ -80,18 +64,23 @@ function validateStep2(phone: string, address: string, consent: boolean): Errors
 }
 
 async function submitLead(payload: Record<string, unknown>): Promise<void> {
-  if (!LEAD_ENDPOINT) {
-    if (process.env.NODE_ENV !== "production") {
-      console.warn("[Iyade] NEXT_PUBLIC_LEAD_ENDPOINT is not set — lead was NOT sent anywhere (demo mode).");
-    }
-    return;
-  }
-  const res = await fetch(LEAD_ENDPOINT, {
+  const res = await fetch("https://api.web3forms.com/submit", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      access_key: WEB3FORMS_ACCESS_KEY,
+      subject: `Iyade Solar Lead - ${payload.state ?? ""}`,
+      from_name: "Iyade Solar Calculator",
+      ...payload,
+    }),
   });
-  if (!res.ok) throw new Error(`Lead endpoint responded with ${res.status}`);
+  const data = await res.json();
+  if (!res.ok || !data.success) {
+    throw new Error(data.message || `Lead endpoint responded with ${res.status}`);
+  }
 }
 
 export default function LeadCaptureForm({ stateName, stateCode, zip, estimate }: Props) {
@@ -99,7 +88,7 @@ export default function LeadCaptureForm({ stateName, stateCode, zip, estimate }:
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [address, setAddress] = useState<string | null>(null); // null = not edited yet → mirror ZIP
+  const [address, setAddress] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
   const [honeypot, setHoneypot] = useState("");
   const [errors, setErrors] = useState<Errors>({});
@@ -124,7 +113,6 @@ export default function LeadCaptureForm({ stateName, stateCode, zip, estimate }:
     setErrors(errs);
     if (Object.keys(errs).length > 0) return;
 
-    // Bots fill hidden fields; humans never see this one. Pretend success.
     if (honeypot) {
       setSubmitted(true);
       return;
@@ -139,13 +127,13 @@ export default function LeadCaptureForm({ stateName, stateCode, zip, estimate }:
         phone: phone.replace(/\D/g, ""),
         addressOrZip: addressValue.trim(),
         state: stateCode,
-        estimate,
-        consent: {
-          given: true,
-          text: TCPA_CONSENT_TEXT,
-          timestamp: new Date().toISOString(),
-          pageUrl: typeof window !== "undefined" ? window.location.href : "",
-        },
+        systemKw: estimate.systemKw,
+        netCost: estimate.netCost,
+        monthlyBill: estimate.monthlyBill,
+        roofIncluded: estimate.roofIncluded,
+        consentGiven: true,
+        consentTimestamp: new Date().toISOString(),
+        pageUrl: typeof window !== "undefined" ? window.location.href : "",
         source: "iyade.com",
       });
       setSubmitted(true);
@@ -204,7 +192,6 @@ export default function LeadCaptureForm({ stateName, stateCode, zip, estimate }:
           </div>
         ) : (
           <>
-            {/* Progress */}
             <div className="mb-6" aria-label={`Step ${step} of 2`}>
               <div className="flex items-center justify-between text-xs font-medium text-slate-500">
                 <span>Step {step} of 2</span>
@@ -314,7 +301,6 @@ export default function LeadCaptureForm({ stateName, stateCode, zip, estimate }:
                   )}
                 </div>
 
-                {/* Honeypot — hidden from people, bots tend to fill it */}
                 <div aria-hidden="true" className="absolute -left-[9999px] h-0 w-0 overflow-hidden">
                   <label>
                     Website
@@ -343,7 +329,6 @@ export default function LeadCaptureForm({ stateName, stateCode, zip, estimate }:
                   </p>
                 )}
 
-                {/* TCPA consent — unchecked by default, directly under the submit button */}
                 <div className="rounded-xl bg-slate-50 p-4">
                   <label className="flex cursor-pointer items-start gap-3">
                     <input
@@ -389,17 +374,6 @@ export default function LeadCaptureForm({ stateName, stateCode, zip, estimate }:
           </>
         )}
 
-        {/*
-          CPL_AFFILIATE_WIDGET_SLOT
-          -------------------------------------------------------------------
-          Paste your Modernise / Profitise / QuinStreet embed inside the div
-          below (and hide the built-in form above if the widget replaces it).
-            • <iframe>: paste as JSX (class → className, frameborder → frameBorder).
-            • <script>: use next/script, e.g.
-                import Script from "next/script";
-                <Script src="https://partner.example/widget.js" strategy="afterInteractive" />
-              and keep the widget's mount <div id="..."> inside this container.
-        */}
         <div id="cpl-affiliate-widget-slot" data-slot="cpl-affiliate-widget" className="mt-0" />
       </div>
     </section>
