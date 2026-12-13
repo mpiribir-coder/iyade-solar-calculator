@@ -1,0 +1,6 @@
+import { redirect } from "next/navigation";
+
+// /solar-calculator has no content of its own — send visitors to the state directory.
+export default function SolarCalculatorIndex() {
+  redirect("/#states");
+}
