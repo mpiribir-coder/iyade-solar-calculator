@@ -1,381 +1,495 @@
 "use client";
 
-import { useState } from "react";
-import type { FormEvent } from "react";
-import Link from "next/link";
-import { CheckIcon, ShieldCheckIcon } from "./Icons";
+import { useId, useState } from "react";
+import type { ChangeEvent, FormEvent } from "react";
 import { SUPPORT_EMAIL } from "../utils/site";
 
+const WEB3FORMS_ACCESS_KEY = "bf16e52b-147c-4a94-a2ca-6fbd4d2a1faf";
+const WEB3FORMS_ENDPOINT = "https://api.web3forms.com/submit";
+const DEFAULT_TOOL_LABEL = "Solar & Roof";
+const DEFAULT_SUBMIT_TEXT = "Get My Free Quote";
+
 export interface LeadEstimate {
-  systemKw: number;
-  netCost: number;
-  monthlyBill: number;
-  roofIncluded: boolean;
+  systemKw?: number;
+  netCost?: number;
+  monthlyBill?: number;
+  roofIncluded?: boolean;
 }
 
-interface Props {
+export interface LeadCaptureFormProps {
   stateName: string;
   stateCode: string;
   zip: string;
   estimate: LeadEstimate;
+  toolLabel?: string;
+  badgeText?: string;
+  headingText?: string;
+  summaryText?: string;
+  submitButtonText?: string;
+  extraLeadData?: Record<string, unknown>;
 }
 
-const WEB3FORMS_ACCESS_KEY = "bf16e52b-147c-4a94-a2ca-6fbd4d2a1faf";
+type FieldName = "fullName" | "email" | "phone" | "addressOrZip" | "consent";
+type FieldErrors = Partial<Record<FieldName, string>>;
+type SubmitStatus = "idle" | "submitting" | "success" | "error";
+type PayloadValue = string | number | boolean;
+type PayloadRecord = Record<string, PayloadValue>;
 
-export const TCPA_CONSENT_TEXT =
-  "By checking this box and clicking \"Get My Free Quotes,\" I provide my express written consent for Iyade and its " +
-  "network of licensed solar and roofing installer partners to contact me at the phone number and email address " +
-  "provided, including by autodialed or prerecorded/artificial-voice calls and text messages (SMS/MMS), about solar " +
-  "and roofing products and services, even if my number is listed on a state or national Do Not Call registry. I " +
-  "understand that my consent is not a condition of purchasing any goods or services, that message frequency " +
-  "varies, that message and data rates may apply, and that I may revoke consent at any time by replying STOP to any " +
-  "text message or by emailing " +
-  SUPPORT_EMAIL +
-  ".";
+interface ValidationInput {
+  fullName: string;
+  email: string;
+  phone: string;
+  addressOrZip: string;
+  consent: boolean;
+}
 
-type Field = "fullName" | "email" | "phone" | "address" | "consent";
-type Errors = Partial<Record<Field, string>>;
+const currencyFormatter = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 0,
+});
 
-function formatPhone(value: string): string {
-  let digits = value.replace(/\D/g, "");
-  if (digits.length === 11 && digits.startsWith("1")) digits = digits.slice(1);
+function pickText(value: string | undefined, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+function formatPhone(raw: string): string {
+  let digits = raw.replace(/\D/g, "");
+  if (digits.length > 10 && digits.startsWith("1")) {
+    digits = digits.slice(1);
+  }
   digits = digits.slice(0, 10);
-  if (digits.length < 4) return digits;
+  if (digits.length === 0) return "";
+  if (digits.length < 4) return `(${digits}`;
   if (digits.length < 7) return `(${digits.slice(0, 3)}) ${digits.slice(3)}`;
   return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+function countDigits(value: string): number {
+  return value.replace(/\D/g, "").length;
+}
 
-function validateStep1(fullName: string, email: string): Errors {
-  const errors: Errors = {};
-  if (!/\p{L}{2,}/u.test(fullName.trim())) errors.fullName = "Please enter your full name.";
-  if (!EMAIL_RE.test(email.trim())) errors.email = "Please enter a valid email address.";
+function validate(input: ValidationInput): FieldErrors {
+  const errors: FieldErrors = {};
+
+  const name = input.fullName.trim();
+  if (name.length < 2 || !/[A-Za-zÀ-ɏ]/.test(name)) {
+    errors.fullName = "Please enter your full name.";
+  }
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(input.email.trim())) {
+    errors.email = "Please enter a valid email address.";
+  }
+
+  if (countDigits(input.phone) !== 10) {
+    errors.phone = "Please enter a valid 10-digit US phone number.";
+  }
+
+  if (input.addressOrZip.trim().length < 5) {
+    errors.addressOrZip = "Please enter your property address or ZIP code.";
+  }
+
+  if (!input.consent) {
+    errors.consent = "Please agree to be contacted so we can send your quotes.";
+  }
+
   return errors;
 }
 
-function validateStep2(phone: string, address: string, consent: boolean): Errors {
-  const errors: Errors = {};
-  if (phone.replace(/\D/g, "").length !== 10) errors.phone = "Please enter a valid 10-digit US phone number.";
-  const a = address.trim();
-  if (!(/^\d{5}$/.test(a) || a.length >= 5)) errors.address = "Please enter your street address or 5-digit ZIP.";
-  if (!consent) errors.consent = "Please check the box to agree to be contacted so we can send your quotes.";
-  return errors;
-}
+function sanitizeExtraLeadData(
+  data: Record<string, unknown> | undefined,
+): PayloadRecord {
+  const result: PayloadRecord = {};
+  if (!data) return result;
 
-async function submitLead(payload: Record<string, unknown>): Promise<void> {
-  const res = await fetch("https://api.web3forms.com/submit", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify({
-      access_key: WEB3FORMS_ACCESS_KEY,
-      subject: `Iyade Solar Lead - ${payload.state ?? ""}`,
-      from_name: "Iyade Solar Calculator",
-      ...payload,
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok || !data.success) {
-    throw new Error(data.message || `Lead endpoint responded with ${res.status}`);
-  }
-}
+  for (const [key, value] of Object.entries(data)) {
+    if (value === undefined || value === null) continue;
 
-export default function LeadCaptureForm({ stateName, stateCode, zip, estimate }: Props) {
-  const [step, setStep] = useState<1 | 2>(1);
-  const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
-  const [address, setAddress] = useState<string | null>(null);
-  const [consent, setConsent] = useState(false);
-  const [honeypot, setHoneypot] = useState("");
-  const [errors, setErrors] = useState<Errors>({});
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitted, setSubmitted] = useState(false);
-
-  const addressValue = address ?? zip;
-
-  function goToStep2(e: FormEvent) {
-    e.preventDefault();
-    const errs = validateStep1(fullName, email);
-    setErrors(errs);
-    if (Object.keys(errs).length === 0) setStep(2);
+    if (typeof value === "string" || typeof value === "boolean") {
+      result[key] = value;
+    } else if (typeof value === "number") {
+      if (Number.isFinite(value)) result[key] = value;
+    } else if (typeof value === "bigint") {
+      result[key] = value.toString();
+    } else if (value instanceof Date) {
+      if (!Number.isNaN(value.getTime())) result[key] = value.toISOString();
+    } else if (typeof value === "object") {
+      try {
+        result[key] = JSON.stringify(value);
+      } catch {
+        // Skip values that cannot be serialised (e.g. circular references).
+      }
+    }
   }
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (submitting) return;
+  return result;
+}
 
-    const errs = validateStep2(phone, addressValue, consent);
-    setErrors(errs);
-    if (Object.keys(errs).length > 0) return;
+function buildDefaultSummary(estimate: LeadEstimate, stateName: string): string {
+  const parts: string[] = [];
+  if (typeof estimate.systemKw === "number" && estimate.systemKw > 0) {
+    parts.push(`${estimate.systemKw} kW system`);
+  }
+  if (typeof estimate.netCost === "number" && estimate.netCost > 0) {
+    parts.push(`${currencyFormatter.format(estimate.netCost)} estimated net cost`);
+  }
+  if (typeof estimate.monthlyBill === "number" && estimate.monthlyBill > 0) {
+    parts.push(`${currencyFormatter.format(estimate.monthlyBill)}/mo current bill`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : `Your personalized estimate for ${stateName}`;
+}
 
-    if (honeypot) {
-      setSubmitted(true);
+function isSuccessResponse(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  return (value as { success?: unknown }).success === true;
+}
+
+interface TextFieldProps {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  type?: "text" | "email" | "tel";
+  inputMode?: "text" | "email" | "tel" | "numeric";
+  autoComplete?: string;
+  placeholder?: string;
+  error?: string;
+}
+
+function TextField({
+  id,
+  label,
+  value,
+  onChange,
+  type = "text",
+  inputMode = "text",
+  autoComplete,
+  placeholder,
+  error,
+}: TextFieldProps) {
+  const errorId = `${id}-error`;
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-slate-700">
+        {label}
+      </label>
+      <input
+        id={id}
+        type={type}
+        inputMode={inputMode}
+        autoComplete={autoComplete}
+        placeholder={placeholder}
+        value={value}
+        onChange={onChange}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorId : undefined}
+        className={`block w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-[#0F172A] shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-2 ${
+          error
+            ? "border-red-400 focus:border-red-500 focus:ring-red-200"
+            : "border-slate-300 focus:border-emerald-500 focus:ring-emerald-200"
+        }`}
+      />
+      {error ? (
+        <p id={errorId} className="mt-1.5 text-xs font-medium text-red-600">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export function LeadCaptureForm({
+  stateName,
+  stateCode,
+  zip,
+  estimate,
+  toolLabel,
+  badgeText,
+  headingText,
+  summaryText,
+  submitButtonText,
+  extraLeadData,
+}: LeadCaptureFormProps) {
+  const baseId = useId();
+
+  const resolvedToolLabel = pickText(toolLabel, DEFAULT_TOOL_LABEL);
+  const resolvedBadge = pickText(badgeText, `Free ${resolvedToolLabel} Quote`);
+  const resolvedHeading = pickText(
+    headingText,
+    `Get your free ${resolvedToolLabel} quote in ${stateName}`,
+  );
+  const resolvedSummary = pickText(summaryText, buildDefaultSummary(estimate, stateName));
+  const resolvedSubmitText = pickText(submitButtonText, DEFAULT_SUBMIT_TEXT);
+
+  const [fullName, setFullName] = useState<string>("");
+  const [email, setEmail] = useState<string>("");
+  const [phone, setPhone] = useState<string>("");
+  const [addressInput, setAddressInput] = useState<string | null>(null);
+  const [consent, setConsent] = useState<boolean>(false);
+  const [honeypot, setHoneypot] = useState<string>("");
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [status, setStatus] = useState<SubmitStatus>("idle");
+  const [errorMessage, setErrorMessage] = useState<string>("");
+
+  // Until the visitor edits the field it simply follows the ZIP from the calculator.
+  const addressOrZip = addressInput ?? zip;
+  const isSubmitting = status === "submitting";
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (isSubmitting) return;
+
+    const nextErrors = validate({ fullName, email, phone, addressOrZip, consent });
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    // Honeypot: real visitors never see or fill this field. Pretend success for bots.
+    if (honeypot.trim().length > 0) {
+      setStatus("success");
       return;
     }
 
-    setSubmitting(true);
-    setSubmitError(null);
+    setStatus("submitting");
+    setErrorMessage("");
+
+    const corePayload = {
+      fullName: fullName.trim(),
+      email: email.trim(),
+      phone,
+      addressOrZip: addressOrZip.trim(),
+      state: stateName,
+      stateCode,
+      systemKw: estimate.systemKw,
+      netCost: estimate.netCost,
+      monthlyBill: estimate.monthlyBill,
+      roofIncluded: estimate.roofIncluded,
+      consentGiven: true,
+      consentTimestamp: new Date().toISOString(),
+      pageUrl: window.location.href,
+      source: "iyade.com",
+      toolLabel: resolvedToolLabel,
+    };
+
+    // Core fields are spread last so extraLeadData can never overwrite consent,
+    // contact or routing data.
+    const body = {
+      ...sanitizeExtraLeadData(extraLeadData),
+      ...corePayload,
+      access_key: WEB3FORMS_ACCESS_KEY,
+      subject: `Iyade ${resolvedToolLabel} Lead - ${stateCode}`,
+      from_name: `Iyade ${resolvedToolLabel} Calculator`,
+    };
+
     try {
-      await submitLead({
-        fullName: fullName.trim(),
-        email: email.trim(),
-        phone: phone.replace(/\D/g, ""),
-        addressOrZip: addressValue.trim(),
-        state: stateCode,
-        systemKw: estimate.systemKw,
-        netCost: estimate.netCost,
-        monthlyBill: estimate.monthlyBill,
-        roofIncluded: estimate.roofIncluded,
-        consentGiven: true,
-        consentTimestamp: new Date().toISOString(),
-        pageUrl: typeof window !== "undefined" ? window.location.href : "",
-        source: "iyade.com",
+      const response = await fetch(WEB3FORMS_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(body),
       });
-      setSubmitted(true);
+
+      let result: unknown = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
+      }
+
+      if (response.ok && isSuccessResponse(result)) {
+        setStatus("success");
+      } else {
+        setStatus("error");
+        setErrorMessage(
+          `We couldn't send your request. Please try again or email ${SUPPORT_EMAIL}.`,
+        );
+      }
     } catch {
-      setSubmitError("We couldn't send your request just now. Please check your connection and try again.");
-    } finally {
-      setSubmitting(false);
+      setStatus("error");
+      setErrorMessage(
+        `Network error. Please check your connection and try again, or email ${SUPPORT_EMAIL}.`,
+      );
     }
   }
 
-  const firstName = fullName.trim().split(/\s+/)[0] ?? "";
+  if (status === "success") {
+    const firstName = fullName.trim().split(/\s+/)[0] ?? "";
+    return (
+      <section
+        role="status"
+        aria-live="polite"
+        className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center shadow-sm sm:p-8"
+      >
+        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-600 text-white">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={2.5}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="h-6 w-6"
+            aria-hidden="true"
+          >
+            <path d="M5 13l4 4L19 7" />
+          </svg>
+        </div>
+        <h3 className="text-xl font-bold text-[#0F172A]">
+          {firstName ? `Thanks, ${firstName}!` : "Thank you!"} Your request is in.
+        </h3>
+        <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
+          We&apos;ll review your {resolvedToolLabel.toLowerCase()} details and follow up shortly
+          with next steps. Questions? Email{" "}
+          <a
+            href={`mailto:${SUPPORT_EMAIL}`}
+            className="font-semibold text-emerald-700 underline underline-offset-2"
+          >
+            {SUPPORT_EMAIL}
+          </a>
+          .
+        </p>
+      </section>
+    );
+  }
 
-  const inputClass = (hasError: boolean) =>
-    `mt-1.5 block w-full rounded-xl border bg-white px-3.5 py-3 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
-      hasError
-        ? "border-rose-400 focus:ring-rose-300"
-        : "border-slate-300 focus:border-savings focus:ring-savings/30"
-    }`;
+  const ids = {
+    fullName: `${baseId}-full-name`,
+    email: `${baseId}-email`,
+    phone: `${baseId}-phone`,
+    address: `${baseId}-address`,
+    consent: `${baseId}-consent`,
+    consentError: `${baseId}-consent-error`,
+    honeypot: `${baseId}-website`,
+  };
 
   return (
-    <section
-      id="get-quotes"
-      aria-labelledby="quotes-heading"
-      className="scroll-mt-24 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card"
-    >
-      <div className="bg-navy px-5 py-6 sm:px-8 sm:py-8">
-        <p className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-emerald-300">
-          <ShieldCheckIcon className="h-4 w-4" />
-          Free · No obligation · Licensed installers
-        </p>
-        <h2
-          id="quotes-heading"
-          className="mt-3 text-2xl font-bold leading-snug tracking-tight text-white sm:text-3xl"
+    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+      <span className="inline-flex items-center rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-emerald-700 ring-1 ring-inset ring-emerald-200">
+        {resolvedBadge}
+      </span>
+      <h2 className="mt-3 text-2xl font-bold tracking-tight text-[#0F172A]">
+        {resolvedHeading}
+      </h2>
+      <p className="mt-3 rounded-lg bg-slate-50 px-4 py-3 text-sm font-medium text-slate-700 ring-1 ring-inset ring-slate-200">
+        {resolvedSummary}
+      </p>
+
+      <form onSubmit={(event) => void handleSubmit(event)} noValidate className="mt-6 space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField
+            id={ids.fullName}
+            label="Full name"
+            value={fullName}
+            onChange={(event) => setFullName(event.target.value)}
+            autoComplete="name"
+            placeholder="Jane Smith"
+            error={errors.fullName}
+          />
+          <TextField
+            id={ids.email}
+            label="Email"
+            type="email"
+            inputMode="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            autoComplete="email"
+            placeholder="jane@example.com"
+            error={errors.email}
+          />
+          <TextField
+            id={ids.phone}
+            label="Mobile phone"
+            type="tel"
+            inputMode="tel"
+            value={phone}
+            onChange={(event) => setPhone(formatPhone(event.target.value))}
+            autoComplete="tel-national"
+            placeholder="(555) 123-4567"
+            error={errors.phone}
+          />
+          <TextField
+            id={ids.address}
+            label="Property address or ZIP"
+            value={addressOrZip}
+            onChange={(event) => setAddressInput(event.target.value)}
+            autoComplete="street-address"
+            placeholder="123 Main St or 90210"
+            error={errors.addressOrZip}
+          />
+        </div>
+
+        {/* Honeypot field: hidden from people and assistive tech, tempting to bots. */}
+        <div
+          aria-hidden="true"
+          className="absolute -left-[9999px] h-0 w-0 overflow-hidden opacity-0"
         >
-          Compare Free, No-Obligation Quotes from Licensed {stateName} Solar &amp; Roof Installers
-        </h2>
-        <p className="mt-2 max-w-2xl text-sm text-slate-300 sm:text-base">
-          Your estimate: about {estimate.systemKw.toFixed(1)} kW system
-          {estimate.roofIncluded ? " with a new roof" : ""}. Get real prices for your home in under a minute.
-        </p>
-      </div>
+          <label htmlFor={ids.honeypot}>Leave this field empty</label>
+          <input
+            id={ids.honeypot}
+            type="text"
+            name="botcheck"
+            tabIndex={-1}
+            autoComplete="off"
+            value={honeypot}
+            onChange={(event) => setHoneypot(event.target.value)}
+          />
+        </div>
 
-      <div className="px-5 py-6 sm:px-8 sm:py-8">
-        {submitted ? (
-          <div role="status" className="py-6 text-center">
-            <span className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-savings-50 text-savings">
-              <CheckIcon className="h-7 w-7" />
-            </span>
-            <h3 className="mt-4 text-xl font-bold text-navy">
-              {firstName ? `You're all set, ${firstName}!` : "You're all set!"}
-            </h3>
-            <p className="mx-auto mt-2 max-w-md text-slate-600">
-              We received your request for free solar &amp; roof quotes in {stateName}. Watch for a call, text or email
-              from a licensed installer partner. You can opt out at any time by replying STOP to any text.
-            </p>
+        <div>
+          <div className="flex items-start gap-3">
+            <input
+              id={ids.consent}
+              type="checkbox"
+              checked={consent}
+              onChange={(event) => setConsent(event.target.checked)}
+              aria-invalid={errors.consent ? true : undefined}
+              aria-describedby={errors.consent ? ids.consentError : undefined}
+              className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            <label htmlFor={ids.consent} className="text-xs leading-relaxed text-slate-600">
+              By checking this box, I consent to be contacted by Iyade and its partner installers
+              and contractors about my {resolvedToolLabel.toLowerCase()} request at the phone number
+              and email I provided, including by autodialed calls, text messages, and prerecorded
+              or artificial voice messages. Consent is not a condition of any purchase. Message and
+              data rates may apply. Reply STOP to opt out of texts at any time, or email{" "}
+              <a
+                href={`mailto:${SUPPORT_EMAIL}`}
+                className="font-medium text-emerald-700 underline underline-offset-2"
+              >
+                {SUPPORT_EMAIL}
+              </a>
+              .
+            </label>
           </div>
-        ) : (
-          <>
-            <div className="mb-6" aria-label={`Step ${step} of 2`}>
-              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                <span>Step {step} of 2</span>
-                <span>{step === 1 ? "About you" : "Contact & address"}</span>
-              </div>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <div className="h-1.5 rounded-full bg-savings" />
-                <div className={`h-1.5 rounded-full ${step === 2 ? "bg-savings" : "bg-slate-200"}`} />
-              </div>
-            </div>
+          {errors.consent ? (
+            <p id={ids.consentError} className="mt-1.5 text-xs font-medium text-red-600">
+              {errors.consent}
+            </p>
+          ) : null}
+        </div>
 
-            {step === 1 ? (
-              <form onSubmit={goToStep2} noValidate className="space-y-4">
-                <div>
-                  <label htmlFor="lead-name" className="text-sm font-medium text-slate-700">
-                    Full name
-                  </label>
-                  <input
-                    id="lead-name"
-                    type="text"
-                    autoComplete="name"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    aria-invalid={Boolean(errors.fullName)}
-                    aria-describedby={errors.fullName ? "lead-name-err" : undefined}
-                    className={inputClass(Boolean(errors.fullName))}
-                    placeholder="Jane Smith"
-                  />
-                  {errors.fullName && (
-                    <p id="lead-name-err" className="mt-1 text-sm text-rose-600">
-                      {errors.fullName}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label htmlFor="lead-email" className="text-sm font-medium text-slate-700">
-                    Email
-                  </label>
-                  <input
-                    id="lead-email"
-                    type="email"
-                    inputMode="email"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    aria-invalid={Boolean(errors.email)}
-                    aria-describedby={errors.email ? "lead-email-err" : undefined}
-                    className={inputClass(Boolean(errors.email))}
-                    placeholder="jane@example.com"
-                  />
-                  {errors.email && (
-                    <p id="lead-email-err" className="mt-1 text-sm text-rose-600">
-                      {errors.email}
-                    </p>
-                  )}
-                </div>
-                <button
-                  type="submit"
-                  className="w-full rounded-xl bg-savings px-5 py-3.5 text-base font-semibold text-white transition hover:bg-savings-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-savings focus-visible:ring-offset-2"
-                >
-                  Continue
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleSubmit} noValidate className="space-y-4">
-                <div>
-                  <label htmlFor="lead-phone" className="text-sm font-medium text-slate-700">
-                    Phone number
-                  </label>
-                  <input
-                    id="lead-phone"
-                    type="tel"
-                    inputMode="tel"
-                    autoComplete="tel-national"
-                    value={phone}
-                    onChange={(e) => setPhone(formatPhone(e.target.value))}
-                    aria-invalid={Boolean(errors.phone)}
-                    aria-describedby={errors.phone ? "lead-phone-err" : undefined}
-                    className={inputClass(Boolean(errors.phone))}
-                    placeholder="(555) 555-5555"
-                  />
-                  {errors.phone && (
-                    <p id="lead-phone-err" className="mt-1 text-sm text-rose-600">
-                      {errors.phone}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label htmlFor="lead-address" className="text-sm font-medium text-slate-700">
-                    Street address or ZIP
-                  </label>
-                  <input
-                    id="lead-address"
-                    type="text"
-                    autoComplete="street-address"
-                    value={addressValue}
-                    onChange={(e) => setAddress(e.target.value)}
-                    aria-invalid={Boolean(errors.address)}
-                    aria-describedby={errors.address ? "lead-address-err" : undefined}
-                    className={inputClass(Boolean(errors.address))}
-                    placeholder="123 Main St or 78701"
-                  />
-                  {errors.address && (
-                    <p id="lead-address-err" className="mt-1 text-sm text-rose-600">
-                      {errors.address}
-                    </p>
-                  )}
-                </div>
+        {status === "error" && errorMessage ? (
+          <p
+            role="alert"
+            className="rounded-lg bg-red-50 px-4 py-3 text-sm font-medium text-red-700 ring-1 ring-inset ring-red-200"
+          >
+            {errorMessage}
+          </p>
+        ) : null}
 
-                <div aria-hidden="true" className="absolute -left-[9999px] h-0 w-0 overflow-hidden">
-                  <label>
-                    Website
-                    <input
-                      type="text"
-                      name="website"
-                      tabIndex={-1}
-                      autoComplete="off"
-                      value={honeypot}
-                      onChange={(e) => setHoneypot(e.target.value)}
-                    />
-                  </label>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full rounded-xl bg-savings px-5 py-3.5 text-base font-semibold text-white transition hover:bg-savings-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-savings focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-70"
-                >
-                  {submitting ? "Sending…" : "Get My Free Quotes"}
-                </button>
-
-                {submitError && (
-                  <p role="alert" className="text-sm text-rose-600">
-                    {submitError}
-                  </p>
-                )}
-
-                <div className="rounded-xl bg-slate-50 p-4">
-                  <label className="flex cursor-pointer items-start gap-3">
-                    <input
-                      id="lead-consent"
-                      type="checkbox"
-                      checked={consent}
-                      onChange={(e) => setConsent(e.target.checked)}
-                      aria-invalid={Boolean(errors.consent)}
-                      aria-describedby="lead-tcpa"
-                      className="mt-1 h-5 w-5 shrink-0 rounded border-slate-300 accent-savings"
-                    />
-                    <span id="lead-tcpa" className="text-xs leading-relaxed text-slate-600">
-                      {TCPA_CONSENT_TEXT} See our{" "}
-                      <Link href="/privacy-policy" className="underline hover:text-navy">
-                        Privacy Policy
-                      </Link>{" "}
-                      and{" "}
-                      <Link href="/terms-of-use" className="underline hover:text-navy">
-                        Terms of Use
-                      </Link>
-                      .
-                    </span>
-                  </label>
-                  {errors.consent && (
-                    <p role="alert" className="mt-2 text-sm text-rose-600">
-                      {errors.consent}
-                    </p>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErrors({});
-                    setStep(1);
-                  }}
-                  className="text-sm font-medium text-slate-500 hover:text-navy"
-                >
-                  ← Back
-                </button>
-              </form>
-            )}
-          </>
-        )}
-
-        <div id="cpl-affiliate-widget-slot" data-slot="cpl-affiliate-widget" className="mt-0" />
-      </div>
+        <button
+          type="submit"
+          disabled={isSubmitting}
+          className="inline-flex w-full items-center justify-center rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {isSubmitting ? "Sending..." : resolvedSubmitText}
+        </button>
+      </form>
     </section>
   );
 }
+
+export default LeadCaptureForm;
